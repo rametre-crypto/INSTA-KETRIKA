@@ -95,7 +95,11 @@ app.config["SECRET_KEY"] = os.getenv("PLATFORM_SECRET_KEY") or secrets.token_hex
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
-    SESSION_COOKIE_SECURE=os.getenv("COOKIE_SECURE", "").lower() in {"1", "true", "yes"},
+    SESSION_COOKIE_SECURE=(
+        os.getenv("COOKIE_SECURE", "").lower() in {"1", "true", "yes"}
+        or bool(os.getenv("RAILWAY_ENVIRONMENT"))
+    ),
+    PREFERRED_URL_SCHEME="https" if os.getenv("RAILWAY_ENVIRONMENT") else "http",
     PERMANENT_SESSION_LIFETIME=timedelta(hours=12),
 )
 if os.getenv("RAILWAY_ENVIRONMENT") and not os.getenv("PLATFORM_SECRET_KEY"):
@@ -103,6 +107,7 @@ if os.getenv("RAILWAY_ENVIRONMENT") and not os.getenv("PLATFORM_SECRET_KEY"):
 app.config["WTF_CSRF_TIME_LIMIT"] = 3600
 CSRFProtect(app)
 logger = logging.getLogger(__name__)
+DUMMY_PASSWORD_HASH = generate_password_hash("invalid-account-placeholder")
 _daily_sync_scheduler_lock = threading.Lock()
 _daily_sync_scheduler_thread: threading.Thread | None = None
 _daily_sync_scheduler_stop = threading.Event()
@@ -204,6 +209,17 @@ def initialize_database(workspace_id: str | None = None) -> None:
                 )
                 """
             )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS login_attempts (
+                    email TEXT NOT NULL,
+                    ip_address TEXT NOT NULL,
+                    attempts INTEGER NOT NULL,
+                    window_started_at TEXT NOT NULL,
+                    PRIMARY KEY(email, ip_address)
+                )
+                """
+            )
         else:
             connection.executescript(
                 """
@@ -244,6 +260,13 @@ def initialize_database(workspace_id: str | None = None) -> None:
                     action TEXT NOT NULL,
                     created_at TEXT NOT NULL,
                     ip_address TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE IF NOT EXISTS login_attempts (
+                    email TEXT NOT NULL,
+                    ip_address TEXT NOT NULL,
+                    attempts INTEGER NOT NULL,
+                    window_started_at TEXT NOT NULL,
+                    PRIMARY KEY(email, ip_address)
                 );
                 """
             )
@@ -289,6 +312,15 @@ def initialize_database(workspace_id: str | None = None) -> None:
                     day_offset := parsed_modifier[1]::integer;
                     RETURN base_time + make_interval(days => day_offset);
                 END;
+                $$
+                """
+            )
+            connection.execute(
+                """
+                CREATE OR REPLACE FUNCTION public.julianday(value text)
+                RETURNS double precision
+                LANGUAGE SQL STABLE AS $$
+                    SELECT EXTRACT(EPOCH FROM value::timestamp with time zone) / 86400.0 + 2440587.5
                 $$
                 """
             )
@@ -609,9 +641,21 @@ def migrate_legacy_data(workspace_id: str) -> int:
                         tuple(row[column] for column in columns),
                     )
                     copied_rows += 1
-        with control_db() as connection:
-            connection.execute(
-                "UPDATE workspaces SET legacy_imported=1 WHERE id=?",
+                if "id" in columns:
+                    sequence_name = destination.execute(
+                        "SELECT pg_get_serial_sequence(?, 'id') AS sequence_name",
+                        (f"{schema_name(workspace_id)}.{table_name}",),
+                    ).fetchone()["sequence_name"]
+                    if sequence_name:
+                        max_id = destination.execute(f'SELECT MAX(id) AS max_id FROM "{table_name}"').fetchone()[
+                            "max_id"
+                        ]
+                        destination.execute(
+                            "SELECT setval(?, ?, ?)",
+                            (sequence_name, max_id or 1, max_id is not None),
+                        )
+            destination.execute(
+                "UPDATE public.workspaces SET legacy_imported=1 WHERE id=?",
                 (workspace_id,),
             )
         return copied_rows
@@ -793,7 +837,14 @@ def login():
     if request.method == "POST":
         email = normalize_email(request.form.get("email", ""))
         password = request.form.get("password", "")
+        ip_address = request.remote_addr or ""
+        window_start = (datetime.now(timezone.utc) - timedelta(minutes=15)).isoformat(timespec="seconds")
         with control_db() as connection:
+            attempts = connection.execute(
+                "SELECT attempts, window_started_at FROM login_attempts WHERE email=? AND ip_address=?",
+                (email, ip_address),
+            ).fetchone()
+            locked = bool(attempts and attempts["attempts"] >= 5 and attempts["window_started_at"] > window_start)
             user = connection.execute(
                 """
                 SELECT id, workspace_id, email, full_name, password_hash, role, active
@@ -801,15 +852,43 @@ def login():
                 """,
                 (email,),
             ).fetchone()
-        if user and user["active"] and check_password_hash(user["password_hash"], password):
+        password_matches = (
+            check_password_hash(user["password_hash"], password)
+            if user
+            else check_password_hash(DUMMY_PASSWORD_HASH, password)
+        )
+        if not locked and user and user["active"] and password_matches:
             login_user(user)
             with control_db() as connection:
                 connection.execute("UPDATE users SET last_login_at=? WHERE id=?", (utc_now(), user["id"]))
+                connection.execute(
+                    "DELETE FROM login_attempts WHERE email=? AND ip_address=?",
+                    (email, ip_address),
+                )
             destination = request.args.get("next", "")
             if destination.startswith("/") and not destination.startswith("//"):
                 return redirect(destination)
             return redirect(url_for("admin_dashboard" if user["role"] == "admin" else "dashboard"))
-        flash("Adresse e-mail ou mot de passe incorrect.", "error")
+        if not locked:
+            now = utc_now()
+            if attempts and attempts["window_started_at"] > window_start:
+                attempt_count = attempts["attempts"] + 1
+                started_at = attempts["window_started_at"]
+            else:
+                attempt_count = 1
+                started_at = now
+            with control_db() as connection:
+                connection.execute(
+                    """
+                    INSERT INTO login_attempts (email, ip_address, attempts, window_started_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(email, ip_address) DO UPDATE SET
+                        attempts=excluded.attempts,
+                        window_started_at=excluded.window_started_at
+                    """,
+                    (email, ip_address, attempt_count, started_at),
+                )
+        flash("Connexion impossible. Vérifie tes informations ou réessaie dans 15 minutes.", "error")
     return render_template("login.html")
 
 
@@ -953,7 +1032,8 @@ def admin_invite_manager():
             (workspace_id, email, full_name, token_hash, expires_at, utc_now()),
         )
     initialize_database(workspace_id)
-    invite_url = url_for("accept_invitation", token=token, _external=True)
+    public_base_url = os.getenv("PUBLIC_BASE_URL", request.url_root).rstrip("/")
+    invite_url = f"{public_base_url}{url_for('accept_invitation', token=token)}"
     try:
         send_manager_invitation(email, full_name, invite_url)
     except (OSError, smtplib.SMTPException, RuntimeError) as error:
@@ -1073,10 +1153,9 @@ def toggle_crm_task(task_id: int):
 
 @app.post("/crm/notes")
 def add_account_note():
-    target_type = request.form.get("target_type", "")
-    target_id = request.form.get("target_id", "")
+    target_type, separator, target_id = request.form.get("target", "").partition(":")
     note = request.form.get("note", "").strip()
-    if target_type not in {"va", "profile"} or not target_id.isdigit() or not note or len(note) > 2000:
+    if not separator or target_type not in {"va", "profile"} or not target_id.isdigit() or not note or len(note) > 2000:
         flash("Choisis un compte ou un profil et saisis une note (2 000 caractères maximum).", "error")
         return redirect(url_for("dashboard", view="overview"))
     target_id_value = int(target_id)
@@ -1160,7 +1239,7 @@ def load_niche_view_posts(
             )
             AND (julianday(s.observed_at) - julianday(p.published_at)) * 24 BETWEEN ? AND ?
             AND (
-                ? IS NULL OR EXISTS (
+                CAST(? AS BIGINT) IS NULL OR EXISTS (
                     SELECT 1 FROM follow_states state
                     WHERE state.niche_profile_id=profile.id
                         AND state.va_account_id=? AND state.state='following'
@@ -1202,7 +1281,7 @@ def load_niche_view_posts(
                 )
             )
             AND (
-                ? IS NULL OR EXISTS (
+                CAST(? AS BIGINT) IS NULL OR EXISTS (
                     SELECT 1 FROM follow_states state
                     WHERE state.niche_profile_id=profile.id
                         AND state.va_account_id=? AND state.state='following'
@@ -1239,7 +1318,7 @@ def load_va_reel_posts(
             AND datetime(p.published_at) >= datetime('now', ?)
             AND datetime(p.published_at) <= datetime('now')
             AND (julianday(s.observed_at) - julianday(p.published_at)) * 24 BETWEEN ? AND ?
-            AND (? IS NULL OR a.id=?)
+            AND (CAST(? AS BIGINT) IS NULL OR a.id=?)
         ORDER BY a.id, p.id, s.observed_at
         """,
         (
@@ -1269,7 +1348,7 @@ def load_va_reel_posts(
             AND p.view_count IS NOT NULL
             AND datetime(p.published_at) >= datetime('now', ?)
             AND datetime(p.published_at) <= datetime('now')
-            AND (? IS NULL OR a.id=?)
+            AND (CAST(? AS BIGINT) IS NULL OR a.id=?)
         ORDER BY a.id, p.published_at DESC, p.id DESC
         """,
         (
@@ -2515,7 +2594,7 @@ def build_telegram_report(
                  ORDER BY datetime(p.published_at) DESC, p.id DESC LIMIT 1)
                     AS latest_carousel_permalink
             FROM va_accounts a
-            WHERE (? IS NULL OR a.id=?)
+            WHERE (CAST(? AS BIGINT) IS NULL OR a.id=?)
             ORDER BY lower(a.va_name), a.id
             """,
             (va_account_id, va_account_id),
@@ -3385,6 +3464,28 @@ def save_daily_sync_run_result(status: str, message: str) -> None:
         )
 
 
+def enabled_workspace_ids() -> list[str]:
+    with control_db() as connection:
+        rows = connection.execute(
+            "SELECT id FROM workspaces WHERE enabled=1 ORDER BY created_at, id"
+        ).fetchall()
+    return [row["id"] for row in rows]
+
+
+def sync_all_workspaces_and_report() -> tuple[int, int, list[str]]:
+    workspaces_run = 0
+    failures: list[str] = []
+    for workspace_id in enabled_workspace_ids():
+        try:
+            with workspace_context(workspace_id):
+                if run_daily_sync_if_due():
+                    workspaces_run += 1
+        except Exception as error:
+            logger.exception("Synchronisation planifiée échouée pour l’espace %s.", workspace_id)
+            failures.append(f"{workspace_id}: {error}")
+    return workspaces_run, 0, failures
+
+
 def run_daily_sync_if_due(now: datetime | None = None) -> bool:
     if now is None:
         local_now = datetime.now(FRENCH_TIMEZONE)
@@ -3428,10 +3529,12 @@ def run_daily_sync_if_due(now: datetime | None = None) -> bool:
 
 def daily_sync_scheduler_loop() -> None:
     while not _daily_sync_scheduler_stop.is_set():
-        try:
-            run_daily_sync_if_due()
-        except Exception:
-            logger.exception("Erreur inattendue du planificateur de synchronisation quotidienne.")
+        for workspace_id in enabled_workspace_ids():
+            try:
+                with workspace_context(workspace_id):
+                    run_daily_sync_if_due()
+            except Exception:
+                logger.exception("Erreur inattendue du planificateur pour l’espace %s.", workspace_id)
         _daily_sync_scheduler_stop.wait(DAILY_SYNC_POLL_SECONDS)
 
 
@@ -4466,6 +4569,15 @@ if __name__ == "__main__":
             print(f"Échec de connexion Instagram : {error}")
             raise SystemExit(1) from error
         raise SystemExit(0)
+    if len(sys.argv) > 1 and sys.argv[1] == "sync-all":
+        workspaces_run, _, failures = sync_all_workspaces_and_report()
+        print(
+            f"Vérification des synchronisations quotidiennes terminée : "
+            f"{workspaces_run} espace(s) arrivé(s) à échéance."
+        )
+        for failure in failures:
+            print(f"ERREUR: {failure}")
+        raise SystemExit(1 if failures else 0)
     if len(sys.argv) > 1 and sys.argv[1] == "sync":
         synced, observed_candidates, failures = sync_all()
         print(
@@ -4510,5 +4622,10 @@ if __name__ == "__main__":
             "AVERTISSEMENT: SESSION_ENCRYPTION_KEY non défini; "
             "exécute d’abord la configuration décrite dans platform/README.md."
         )
-    start_daily_sync_scheduler()
-    app.run(host="127.0.0.1", port=5000, debug=False)
+    if not postgres_enabled(DATABASE_URL):
+        start_daily_sync_scheduler()
+    app.run(
+        host="0.0.0.0" if os.getenv("RAILWAY_ENVIRONMENT") else "127.0.0.1",
+        port=int(os.getenv("PORT", "5000")),
+        debug=False,
+    )

@@ -16,6 +16,9 @@
       <nav class="side-nav" aria-label="Navigation principale">
         <span class="nav-label">VUE GÉNÉRALE</span>
         <a class="nav-link{{ ' active' if view == 'overview' else '' }}" href="{{ url_for('dashboard', view='overview') }}" {% if view == 'overview' %}aria-current="page"{% endif %}><span class="nav-icon">01</span>Tableau de bord</a>
+        {% if is_admin %}
+          <a class="nav-link" href="{{ url_for('admin_dashboard') }}"><span class="nav-icon">AD</span>Administration SaaS</a>
+        {% endif %}
         <span class="nav-label">ÉQUIPE</span>
         <a class="nav-link{{ ' active' if view == 'accounts' else '' }}" href="{{ url_for('dashboard', view='accounts') }}" {% if view == 'accounts' %}aria-current="page"{% endif %}><span class="nav-icon">02</span>Comptes VA<span class="nav-count">{{ va_accounts|length }}</span></a>
         <span class="nav-label">VEILLE</span>
@@ -26,14 +29,25 @@
       </nav>
       <div class="sidebar-footer">
         <span class="status-dot"></span>
-        <span><strong>Prototype local</strong><small>Synchronisation manuelle</small></span>
+        <span><strong>{{ current_user.full_name }}</strong><small>{{ current_user.email }}</small></span>
+        {% if is_admin %}
+          <form method="post" action="{{ url_for('admin_close_workspace') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button class="button button-small" type="submit">Quitter l’espace</button>
+          </form>
+        {% else %}
+          <form method="post" action="{{ url_for('logout') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button class="button button-small" type="submit">Déconnexion</button>
+          </form>
+        {% endif %}
       </div>
     </aside>
 
     <div class="workspace">
       <header class="topbar">
         <div>
-          <p class="eyebrow">ESPACE AGENCE / {{ view_title|upper }}</p>
+          <p class="eyebrow">{{ workspace_name|upper }} / {{ view_title|upper }}</p>
           <h1>{{ view_title }}</h1>
           {% if view == 'overview' %}
             <p class="muted">Synthèse des données enregistrées dans la plateforme.</p>
@@ -70,6 +84,83 @@
                   <span class="stat-detail">{{ stat.detail }}</span>
                 </a>
               {% endfor %}
+            </div>
+
+            <div class="crm-grid">
+              <section class="panel" aria-labelledby="crm-tasks-title">
+                <div class="section-heading">
+                  <div><p class="eyebrow">AGENDA</p><h2 id="crm-tasks-title">Tâches et rappels</h2></div>
+                  <span class="small muted">{{ crm_tasks|selectattr('completed', 'equalto', 0)|list|length }} à faire</span>
+                </div>
+                {% if crm_tasks %}
+                  <ul class="crm-task-list">
+                    {% for task in crm_tasks %}
+                      <li class="crm-task{{ ' completed' if task.completed else '' }}{{ ' overdue' if task.is_overdue else '' }}">
+                        <form method="post" action="{{ url_for('toggle_crm_task', task_id=task.id) }}">
+                          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                          <button class="crm-task-toggle" type="submit" aria-label="{{ 'Réouvrir' if task.completed else 'Terminer' }} {{ task.title }}">{{ '✓' if task.completed else '○' }}</button>
+                        </form>
+                        <div class="crm-task-detail">
+                          <strong>{{ task.title }}</strong>
+                          {% if task.description %}<span class="small muted">{{ task.description }}</span>{% endif %}
+                          {% if task.va_name %}<span class="small muted">{{ task.va_name }} · @{{ task.expected_username }}</span>{% endif %}
+                        </div>
+                        <span class="crm-task-due">{{ 'En retard · ' if task.is_overdue else '' }}{{ task.due_label }}</span>
+                      </li>
+                    {% endfor %}
+                  </ul>
+                {% else %}
+                  <p class="empty">Aucune tâche pour le moment. Ajoute un rappel pour garder le suivi de l’équipe.</p>
+                {% endif %}
+                <form class="crm-task-form" method="post" action="{{ url_for('create_crm_task') }}">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <label class="sr-only" for="crm-task-title">Nouvelle tâche</label>
+                  <input id="crm-task-title" name="title" maxlength="160" placeholder="Ex. Préparer le prochain Reel" required>
+                  <textarea name="description" maxlength="2000" placeholder="Détail ou prochaine action (facultatif)"></textarea>
+                  <div class="crm-form-row">
+                    <label class="small" for="crm-task-due">Échéance</label>
+                    <input id="crm-task-due" name="due_at" type="datetime-local">
+                    <label class="small" for="crm-task-va">Compte VA</label>
+                    <select id="crm-task-va" name="va_account_id">
+                      <option value="">Tous les comptes</option>
+                      {% for account in va_accounts %}<option value="{{ account.id }}">{{ account.va_name }}</option>{% endfor %}
+                    </select>
+                  </div>
+                  <button class="button button-primary" type="submit">Ajouter à l’agenda</button>
+                </form>
+              </section>
+
+              <section class="panel" aria-labelledby="crm-notes-title">
+                <div class="section-heading">
+                  <div><p class="eyebrow">HISTORIQUE CLIENT</p><h2 id="crm-notes-title">Notes de suivi</h2></div>
+                  <span class="small muted">{{ crm_notes|length }} récente(s)</span>
+                </div>
+                {% if crm_notes %}
+                  <div class="crm-note-list">
+                    {% for note in crm_notes %}
+                      <article class="crm-note-item">
+                        <strong>{{ note.va_name or ('@' ~ note.profile_username) }}</strong>
+                        <p>{{ note.note }}</p>
+                        <small>{{ note.created_by }} · {{ note.created_at }}</small>
+                      </article>
+                    {% endfor %}
+                  </div>
+                {% else %}
+                  <p class="empty">Ajoute une note pour conserver le contexte et les prochaines actions.</p>
+                {% endif %}
+                <form class="crm-note-form" method="post" action="{{ url_for('add_account_note') }}">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <label class="sr-only" for="crm-note-target">Compte ou profil</label>
+                  <select id="crm-note-target" name="target" required>
+                    <option value="">Associer la note à…</option>
+                    {% for account in va_accounts %}<option value="va:{{ account.id }}">VA · {{ account.va_name }}</option>{% endfor %}
+                    {% for profile in profiles %}<option value="profile:{{ profile.id }}">Profil · @{{ profile.username }}</option>{% endfor %}
+                  </select>
+                  <label class="sr-only" for="crm-note-text">Note</label>
+                  <textarea id="crm-note-text" name="note" maxlength="2000" placeholder="Contexte, échange ou prochaine étape…" required></textarea>
+                  <button class="button" type="submit">Enregistrer la note</button>
+                </form>
+              </section>
             </div>
 
             <section class="panel ranking-panel" aria-labelledby="va-ranking-title">

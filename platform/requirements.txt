@@ -4,4 +4,6 @@ cryptography>=44
 python-dotenv>=1.0
 requests>=2.32,<3
 tzdata>=2024.1
+psycopg[binary]>=3.2,<4
+gunicorn>=23,<24
 -e .

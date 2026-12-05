@@ -21,10 +21,30 @@ class PlatformAppTests(unittest.TestCase):
         self.temp_dir = tempfile.TemporaryDirectory()
         platform_app.INSTANCE_DIR = Path(self.temp_dir.name)
         platform_app.DB_PATH = Path(self.temp_dir.name) / "test.sqlite3"
+        platform_app.CONTROL_DB_PATH = Path(self.temp_dir.name) / "control.sqlite3"
+        platform_app.WORKSPACES_DIR = Path(self.temp_dir.name) / "workspaces"
+        platform_app.DATABASE_URL = None
         platform_app.SESSION_PATH = Path(self.temp_dir.name) / "session.enc"
+        platform_app.DEFAULT_WORKSPACE_ID = None
         platform_app.app.config.update(TESTING=True, WTF_CSRF_ENABLED=False)
         platform_app.initialize_database()
         self.client = platform_app.app.test_client()
+        with platform_app.control_db() as connection:
+            connection.execute(
+                "INSERT INTO users (workspace_id, email, full_name, password_hash, role, created_at) "
+                "VALUES (?, ?, ?, ?, 'manager', ?)",
+                (
+                    platform_app.DEFAULT_WORKSPACE_ID,
+                    "manager@example.test",
+                    "Manager Test",
+                    platform_app.generate_password_hash("test-password-123"),
+                    platform_app.utc_now(),
+                ),
+            )
+        self.client.post(
+            "/login",
+            data={"email": "manager@example.test", "password": "test-password-123"},
+        )
 
     def tearDown(self):
         self.temp_dir.cleanup()
@@ -1174,6 +1194,13 @@ class PlatformAppTests(unittest.TestCase):
         self.assertIn("3 profil(s) synchronisé(s)", settings["last_run_message"])
         self.assertEqual(settings["last_run_display"], "06 Décembre 2026 à 06:45")
 
+    def test_sync_all_workspaces_only_runs_enabled_daily_schedules(self):
+        with patch.object(platform_app, "sync_all") as sync:
+            result = platform_app.sync_all_workspaces_and_report()
+
+        self.assertEqual(result, (0, 0, []))
+        sync.assert_not_called()
+
     def test_daily_sync_settings_reject_invalid_time(self):
         response = self.client.post(
             "/settings/daily-sync",
@@ -1885,6 +1912,118 @@ class PlatformAppTests(unittest.TestCase):
         self.assertIn(b'role="status" aria-live="polite"', response.data)
         self.assertIn("Synchronisation en cours…".encode("utf-8"), response.data)
         self.assertNotIn(b"Nom de la VA", response.data)
+
+    def test_crm_tasks_and_notes_render_in_the_workspace_dashboard(self):
+        va_id = self.add_va("VA CRM", "va_crm")
+        task_response = self.client.post(
+            "/crm/tasks",
+            data={
+                "title": "Préparer le prochain Reel",
+                "description": "Valider l’accroche",
+                "due_at": "",
+                "va_account_id": str(va_id),
+            },
+        )
+        self.assertEqual(task_response.status_code, 302)
+        note_response = self.client.post(
+            "/crm/notes",
+            data={"target": f"va:{va_id}", "note": "Préférence: contenus courts."},
+        )
+        self.assertEqual(note_response.status_code, 302)
+
+        dashboard = self.client.get("/")
+        self.assertEqual(dashboard.status_code, 200)
+        self.assertIn("Préparer le prochain Reel".encode("utf-8"), dashboard.data)
+        self.assertIn("Préférence: contenus courts.".encode("utf-8"), dashboard.data)
+
+
+class SaaSAccessTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        root = Path(self.temp_dir.name)
+        platform_app.INSTANCE_DIR = root
+        platform_app.DB_PATH = root / "legacy.sqlite3"
+        platform_app.CONTROL_DB_PATH = root / "control.sqlite3"
+        platform_app.WORKSPACES_DIR = root / "workspaces"
+        platform_app.DATABASE_URL = None
+        platform_app.SESSION_PATH = root / "instagram-session.enc"
+        platform_app.DEFAULT_WORKSPACE_ID = None
+        platform_app.app.config.update(TESTING=True, WTF_CSRF_ENABLED=False)
+        platform_app.initialize_database()
+        self.admin_client = platform_app.app.test_client()
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def test_admin_invitation_creates_isolated_manager_space_and_can_revoke_access(self):
+        setup_response = self.admin_client.post(
+            "/setup",
+            data={
+                "full_name": "Administratrice",
+                "email": "admin@example.test",
+                "password": "secure-admin-password",
+            },
+        )
+        self.assertEqual(setup_response.status_code, 302)
+        self.assertEqual(setup_response.headers["Location"], "/admin")
+
+        with patch.object(platform_app, "send_manager_invitation") as send_invite:
+            response = self.admin_client.post(
+                "/admin/managers/invite",
+                data={
+                    "full_name": "Manager Une",
+                    "email": "manager-one@example.test",
+                    "workspace_name": "Espace Manager Une",
+                },
+            )
+        self.assertEqual(response.status_code, 302)
+        send_invite.assert_called_once()
+        invite_url = send_invite.call_args.args[2]
+        with platform_app.control_db() as connection:
+            invitation = connection.execute(
+                "SELECT workspace_id FROM manager_invitations WHERE email=?",
+                ("manager-one@example.test",),
+            ).fetchone()
+            admin_workspace_id = platform_app.DEFAULT_WORKSPACE_ID
+
+        admin_va = self.admin_client.post(
+            "/vas",
+            data={"va_name": "VA Admin", "username": "va_admin"},
+        )
+        self.assertEqual(admin_va.status_code, 302)
+        manager_client = platform_app.app.test_client()
+        accept_page = manager_client.get(invite_url)
+        self.assertEqual(accept_page.status_code, 200)
+        accepted = manager_client.post(
+            invite_url,
+            data={"password": "secure-manager-password", "password_confirm": "secure-manager-password"},
+        )
+        self.assertEqual(accepted.status_code, 302)
+        self.assertEqual(manager_client.get(invite_url).status_code, 410)
+
+        manager_dashboard = manager_client.get("/")
+        self.assertEqual(manager_dashboard.status_code, 200)
+        self.assertNotIn(b"VA Admin", manager_dashboard.data)
+        self.assertEqual(manager_client.get("/admin").status_code, 403)
+        manager_client.post("/vas", data={"va_name": "VA Manager", "username": "va_manager"})
+
+        with platform_app.control_db() as connection:
+            manager_user = connection.execute(
+                "SELECT id FROM users WHERE email=?",
+                ("manager-one@example.test",),
+            ).fetchone()
+        self.admin_client.post(
+            f"/admin/workspaces/{invitation['workspace_id']}/open",
+        )
+        opened_dashboard = self.admin_client.get("/")
+        self.assertIn(b"VA Manager", opened_dashboard.data)
+        self.assertNotIn(b"VA Admin", opened_dashboard.data)
+        self.admin_client.post(f"/admin/managers/{manager_user['id']}/toggle")
+        self.assertEqual(manager_client.get("/").status_code, 302)
+
+        with platform_app.workspace_context(admin_workspace_id):
+            with platform_app.database() as connection:
+                self.assertEqual(connection.execute("SELECT COUNT(*) FROM va_accounts").fetchone()[0], 1)
 
 
 if __name__ == "__main__":

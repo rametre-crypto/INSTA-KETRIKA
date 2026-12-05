@@ -86,4 +86,44 @@ Lance aussi une synchronisation manuelle à la demande :
 
 Si tu préfères ne pas laisser le tableau de bord ouvert, planifie la commande `sync` avec le Planificateur de tâches Windows, en utilisant la racine du dépôt comme répertoire de démarrage; dans ce cas, laisse la synchronisation automatique de l’interface désactivée pour éviter un doublon. Si Instagram invalide la session, relance la commande `login` depuis le terminal.
 
-Le tableau de bord est lié à `127.0.0.1` et n’a pas encore d’authentification multi-utilisateur. Ne le déploie pas sur Internet en l’état.
+## Comptes et espaces de travail
+
+Au premier lancement, ouvre `/setup` pour créer le compte administrateur. Celui-ci peut inviter des gestionnaires depuis « Administration »; l’invitation est envoyée par e-mail, expire après 48 heures et ne peut être utilisée qu’une fois. Chaque gestionnaire dispose de son propre espace de travail privé. L’administrateur peut consulter et sélectionner tous les espaces. Les connexions utilisent des mots de passe hachés, une limitation des tentatives et des jetons CSRF.
+
+Configure le serveur SMTP avant d’inviter des gestionnaires. Les comptes n’ont pas de fonction de réinitialisation de mot de passe par e-mail pour le moment; l’administrateur peut désactiver un accès depuis « Administration ».
+
+## Déploiement Railway
+
+L’application peut être hébergée sur Railway avec PostgreSQL. Dans le dépôt, crée un service web depuis le projet puis configure :
+
+- **Build Command** : `pip install -r platform/requirements.txt`
+- **Start Command** : `gunicorn --chdir platform --workers 2 --bind 0.0.0.0:$PORT wsgi:app`
+- Ajoute un service PostgreSQL Railway et référence son URL comme `DATABASE_URL` (par exemple `${{Postgres.DATABASE_URL}}`).
+- Monte un volume persistant sur `/app/platform/instance` et définis `PLATFORM_INSTANCE_DIR=/app/platform/instance`.
+
+Définis aussi les variables suivantes dans Railway, sans les ajouter au dépôt :
+
+- `PLATFORM_SECRET_KEY` : valeur aléatoire longue utilisée pour signer les sessions web.
+- `SESSION_ENCRYPTION_KEY` : clé Fernet valide utilisée pour chiffrer les secrets Telegram/Gemini et la session Instagram. Pour conserver des données déjà chiffrées, utilise la même clé que l’installation source.
+- `PUBLIC_BASE_URL` : URL HTTPS publique du service, sans barre oblique finale.
+- `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM` et `SMTP_STARTTLS` : paramètres du fournisseur d’e-mail pour les invitations.
+- `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `GEMINI_API_KEY` et `IG_USERNAME` si ces intégrations sont utilisées.
+
+Sur Railway, `/setup` ne crée le premier administrateur que tant qu’aucun administrateur n’existe. Crée ce compte dès le premier déploiement et invite ensuite les gestionnaires depuis l’interface.
+
+### Données locales et session Instagram
+
+Avant le déploiement, sauvegarde tes données locales. Pour importer la base SQLite existante, transfère `platform/instance/agency.sqlite3` dans le volume Railway à `/app/platform/instance/agency.sqlite3` avant le premier démarrage avec PostgreSQL. L’application importe les tables de l’espace administrateur une seule fois; elle ne supprime pas le fichier source. Garde également la même `SESSION_ENCRYPTION_KEY` pour pouvoir lire les secrets chiffrés.
+
+La session Instagram est stockée séparément dans `platform/instance/instagram-session.enc`. Transfère-la de façon sécurisée dans le même volume si tu souhaites réutiliser la session de veille. Ne mets jamais la base, cette session ou les clés dans Git. Si la session n’est pas présente ou est invalide, les synchronisations Instagram échoueront jusqu’à ce qu’une nouvelle session soit créée; l’authentification Instagram interactive doit être réalisée hors du processus web.
+
+### Synchronisation planifiée
+
+Le service web Railway n’exécute pas de planificateur en mémoire : les instances web peuvent redémarrer ou être multipliées. Crée un service Cron Railway séparé avec le même dépôt, le même environnement et le même volume, puis configure :
+
+- **Cron Schedule** : `*/5 * * * *`
+- **Command** : `python platform/app.py sync-all`
+
+Cette commande vérifie les réglages de synchronisation de chaque espace et ne lance que les synchronisations activées dont l’heure (Europe/Paris) est arrivée. Elle protège contre plusieurs exécutions le même jour. Le contrôle toutes les cinq minutes permet de respecter les heures configurées indépendamment du fuseau horaire du conteneur. Vérifie les journaux du service Cron après son premier passage.
+
+Les connexions et espaces de travail sont stockés dans PostgreSQL; les fichiers sensibles et la session Instagram persistent dans le volume Railway. La configuration de l’hébergement, du fournisseur e-mail, des secrets et du compte Instagram reste à effectuer dans ton compte Railway : le dépôt ne peut pas créer ou déployer ces ressources à ta place.
