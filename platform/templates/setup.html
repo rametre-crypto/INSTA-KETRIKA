@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Première configuration — Vigie Niche</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body class="auth-page">
+  <main class="auth-card">
+    <a class="brand auth-brand" href="{{ url_for('setup') }}">
+      <span class="brand-mark">VN</span>
+      <span><strong>Vigie Niche</strong><small>ESPACE AGENCE</small></span>
+    </a>
+    <p class="eyebrow">PREMIÈRE CONFIGURATION</p>
+    <h1>Créer l’administrateur</h1>
+    <p class="muted">Ce compte unique pourra inviter les managers et gérer leurs accès.</p>
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% for category, message in messages %}<p class="message {{ category }}">{{ message }}</p>{% endfor %}
+    {% endwith %}
+    <form class="auth-form" method="post">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label for="full-name">Nom complet</label>
+      <input id="full-name" name="full_name" autocomplete="name" required maxlength="120">
+      <label for="email">Adresse e-mail</label>
+      <input id="email" name="email" type="email" autocomplete="email" required>
+      <label for="password">Mot de passe (12 caractères minimum)</label>
+      <input id="password" name="password" type="password" autocomplete="new-password" minlength="12" required>
+      <button class="button button-primary" type="submit">Créer mon accès administrateur</button>
+    </form>
+  </main>
+</body>
+</html>

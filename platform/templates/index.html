@@ -1,0 +1,887 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Veille de niche — Agence</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <a class="brand" href="{{ url_for('dashboard', view='overview') }}">
+        <span class="brand-mark">VN</span>
+        <span><strong>Vigie Niche</strong><small>ESPACE AGENCE</small></span>
+      </a>
+      <nav class="side-nav" aria-label="Navigation principale">
+        <span class="nav-label">VUE GÉNÉRALE</span>
+        <a class="nav-link{{ ' active' if view == 'overview' else '' }}" href="{{ url_for('dashboard', view='overview') }}" {% if view == 'overview' %}aria-current="page"{% endif %}><span class="nav-icon">01</span>Tableau de bord</a>
+        <span class="nav-label">ÉQUIPE</span>
+        <a class="nav-link{{ ' active' if view == 'accounts' else '' }}" href="{{ url_for('dashboard', view='accounts') }}" {% if view == 'accounts' %}aria-current="page"{% endif %}><span class="nav-icon">02</span>Comptes VA<span class="nav-count">{{ va_accounts|length }}</span></a>
+        <span class="nav-label">VEILLE</span>
+        <a class="nav-link{{ ' active' if view == 'niches' else '' }}" href="{{ url_for('dashboard', view='niches') }}" {% if view == 'niches' %}aria-current="page"{% endif %}><span class="nav-icon">03</span>Niches<span class="nav-count">{{ niches|length }}</span></a>
+        <a class="nav-link{{ ' active' if view == 'recommendations' else '' }}" href="{{ url_for('dashboard', view='recommendations') }}" {% if view == 'recommendations' %}aria-current="page"{% endif %}><span class="nav-icon">04</span>Profils & conseils<span class="nav-count">{{ profiles|length }}</span></a>
+        <span class="nav-label">ADMINISTRATION</span>
+        <a class="nav-link{{ ' active' if view == 'management' else '' }}" href="{{ url_for('dashboard', view='management') }}" {% if view == 'management' %}aria-current="page"{% endif %}><span class="nav-icon">05</span>Gestion & paramètres</a>
+      </nav>
+      <div class="sidebar-footer">
+        <span class="status-dot"></span>
+        <span><strong>Prototype local</strong><small>Synchronisation manuelle</small></span>
+      </div>
+    </aside>
+
+    <div class="workspace">
+      <header class="topbar">
+        <div>
+          <p class="eyebrow">ESPACE AGENCE / {{ view_title|upper }}</p>
+          <h1>{{ view_title }}</h1>
+          {% if view == 'overview' %}
+            <p class="muted">Synthèse des données enregistrées dans la plateforme.</p>
+          {% endif %}
+        </div>
+        <form id="sync-form" method="post" action="{{ url_for('sync_now') }}" aria-busy="false">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button class="button button-primary sync-button" type="submit">
+            <span class="sync-spinner" aria-hidden="true"></span>
+            <span class="sync-button-label">Synchroniser maintenant</span>
+          </button>
+          <span id="sync-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></span>
+        </form>
+      </header>
+
+      <main>
+        {% with messages = get_flashed_messages(with_categories=true) %}
+          {% if messages %}
+            <section class="messages" aria-live="polite">
+              {% for category, message in messages %}
+                <p class="message {{ category }}">{{ message }}</p>
+              {% endfor %}
+            </section>
+          {% endif %}
+        {% endwith %}
+
+        {% if view == 'overview' %}
+          <section class="dashboard-overview" aria-label="Statistiques et activité des comptes VA">
+            <div class="stats-grid">
+              {% for stat in overview_stats %}
+                <a class="stat-card" href="{{ stat.url }}">
+                  <span class="stat-label">{{ stat.label }}</span>
+                  <strong class="stat-value">{{ stat.value }}</strong>
+                  <span class="stat-detail">{{ stat.detail }}</span>
+                </a>
+              {% endfor %}
+            </div>
+
+            <section class="panel ranking-panel" aria-labelledby="va-ranking-title">
+              <div class="section-heading">
+                <div>
+                  <p class="eyebrow">ABONNÉS</p>
+                  <h2 id="va-ranking-title">Classement des comptes VA</h2>
+                </div>
+                <p class="small muted">Du plus grand au plus petit nombre d’abonnés synchronisé.</p>
+              </div>
+              {% if ranked_va_accounts %}
+                <div class="ranking-scroll" role="region" aria-label="Classement des comptes VA par abonnés" tabindex="0">
+                  <ol class="ranking-list">
+                    {% for account in ranked_va_accounts %}
+                      <li class="ranking-row">
+                        <span class="ranking-position">{{ "%02d"|format(loop.index) }}</span>
+                        <span class="ranking-identity">
+                          <strong>{{ account.va_name }}</strong>
+                          <span class="small muted">@{{ account.username }}</span>
+                        </span>
+                        <strong class="ranking-value">{{ account.followers_count }} abonnés</strong>
+                      </li>
+                    {% endfor %}
+                  </ol>
+                </div>
+              {% else %}
+                <p class="empty">Aucune statistique d’abonnés disponible. Synchronise les comptes VA pour établir le classement.</p>
+              {% endif %}
+            </section>
+
+            <div class="activity-charts">
+              {% for chart in activity_charts %}
+                <article class="panel activity-panel">
+                  <div class="section-heading">
+                    <div>
+                      <p class="eyebrow">ÉVOLUTION SUR 14 JOURS</p>
+                      <h2>{{ chart.title }}</h2>
+                    </div>
+                  </div>
+                  {% if chart.has_data %}
+                    <div class="chart-scroll" role="region" aria-label="{{ chart.title }}" tabindex="0">
+                      <svg class="activity-chart" viewBox="0 0 760 270" role="img" aria-labelledby="{{ chart.id }}-title">
+                        <title id="{{ chart.id }}-title">{{ chart.title }}</title>
+                        {% for tick in chart.y_ticks %}
+                          <line class="chart-grid" x1="60" x2="740" y1="{{ tick.y }}" y2="{{ tick.y }}"></line>
+                          <text class="chart-axis-label" x="52" y="{{ tick.y + 4 }}" text-anchor="end">{{ tick.label }}</text>
+                        {% endfor %}
+                        {% for tick in chart.x_ticks %}
+                          <line class="chart-grid chart-grid-vertical" x1="{{ tick.x }}" x2="{{ tick.x }}" y1="24" y2="226"></line>
+                          <text class="chart-axis-label" x="{{ tick.x }}" y="250" text-anchor="middle">{{ tick.label }}</text>
+                        {% endfor %}
+                        {% for series in chart.series %}
+                          <polyline class="chart-line" points="{{ series.points }}" stroke="{{ series.color }}"></polyline>
+                          {% for point in series.markers %}
+                            <circle class="chart-marker" cx="{{ point.x }}" cy="{{ point.y }}" r="4" fill="{{ series.color }}">
+                              <title>{{ series.name }} : {{ point.value }} · {{ point.date }}</title>
+                            </circle>
+                          {% endfor %}
+                        {% endfor %}
+                      </svg>
+                    </div>
+                    <div class="chart-legend" aria-label="Légende">
+                      {% for series in chart.series %}
+                        <span class="legend-item"><i class="legend-dot" style="--series-color: {{ series.color }}"></i>{{ series.name }}</span>
+                      {% endfor %}
+                    </div>
+                  {% else %}
+                    <p class="empty">Aucune mesure enregistrée sur les 14 derniers jours. Synchronise les comptes VA pour commencer.</p>
+                  {% endif %}
+                </article>
+              {% endfor %}
+            </div>
+          </section>
+
+        {% elif view == 'management' %}
+          <div class="management-page">
+            <section class="panel settings-panel">
+              <div class="section-heading">
+                <div><p class="eyebrow">PARAMÈTRES</p><h2>Connexion Instagram</h2></div>
+              </div>
+              {% if session_configured %}
+                <p class="message success"><strong>Session de veille configurée.</strong> Les identifiants ne sont pas affichés dans cette interface.</p>
+              {% else %}
+                <p class="message error"><strong>Session non configurée.</strong> Lance la commande ci-dessous depuis la racine du dépôt :</p>
+                <code class="command-block">.\platform\.venv\Scripts\python.exe .\platform\app.py login</code>
+              {% endif %}
+              <p class="small muted">Lance une synchronisation avec le bouton en haut de page ou planifie-la ci-dessous. Garde les clés dans <code>platform\.env</code> et ne les partage pas.</p>
+            </section>
+
+            <section class="panel settings-panel" aria-labelledby="daily-sync-settings-title">
+              <div class="section-heading">
+                <div><p class="eyebrow">AUTOMATISATION</p><h2 id="daily-sync-settings-title">Synchronisation quotidienne</h2></div>
+              </div>
+              {% if daily_sync_settings.enabled %}
+                <p class="message success"><strong>Automatisation activée.</strong> Tous les jours à {{ daily_sync_settings.sync_time }} (heure de Paris), pour tous les comptes VA et profils observés.</p>
+              {% else %}
+                <p class="message">Automatisation désactivée. Active-la et choisis l’heure de lancement quotidienne.</p>
+              {% endif %}
+              <form class="telegram-settings-form" method="post" action="{{ url_for('configure_daily_sync') }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <div class="daily-sync-settings-fields">
+                  <label class="daily-sync-toggle" for="daily-sync-enabled">
+                    <input id="daily-sync-enabled" name="enabled" type="checkbox" value="1" {% if daily_sync_settings.enabled %}checked{% endif %}>
+                    <span>Activer la synchronisation automatique</span>
+                  </label>
+                  <div class="telegram-settings-field">
+                    <label for="daily-sync-time">Heure de lancement (heure de Paris)</label>
+                    <input id="daily-sync-time" name="sync_time" type="time" value="{{ daily_sync_settings.sync_time }}" required>
+                  </div>
+                </div>
+                <p class="small muted">La plateforme doit rester ouverte à l’heure choisie. Si elle était arrêtée, le lancement manqué est rattrapé au prochain démarrage. Le rapport Telegram est envoyé si le bot est configuré.</p>
+                <div class="telegram-settings-actions">
+                  <button class="button button-primary" type="submit">Enregistrer la planification</button>
+                </div>
+              </form>
+              {% if daily_sync_settings.last_run_display %}
+                <p class="small muted">Dernière exécution : {{ daily_sync_settings.last_run_display }} · {{ daily_sync_settings.last_run_message }}</p>
+              {% endif %}
+            </section>
+
+            <section class="panel settings-panel" aria-labelledby="telegram-settings-title">
+              <div class="section-heading">
+                <div><p class="eyebrow">NOTIFICATIONS</p><h2 id="telegram-settings-title">Bot Telegram</h2></div>
+              </div>
+              {% if telegram_settings.configured %}
+                <p class="message success"><strong>Bot configuré.</strong>
+                  {% if telegram_settings.chat_id %}
+                    Chat ID par défaut : <code>{{ telegram_settings.chat_id }}</code>
+                  {% else %}
+                    Les chats des dossiers sont utilisés pour les rapports.
+                  {% endif %}
+                  · Source : {{ "paramètres du site" if telegram_settings.source == "interface" else "platform/.env" }}.
+                </p>
+              {% else %}
+                <p class="message">Bot non configuré. Renseigne le token et le chat ID pour recevoir les rapports après synchronisation.</p>
+              {% endif %}
+              <form class="telegram-settings-form" method="post" action="{{ url_for('configure_telegram') }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <div class="telegram-settings-fields">
+                  <div class="telegram-settings-field">
+                    <label for="telegram-bot-token">Token du bot</label>
+                    <input id="telegram-bot-token" name="bot_token" type="password" autocomplete="new-password" placeholder="Laisser vide pour conserver le token actuel">
+                  </div>
+                  <div class="telegram-settings-field">
+                    <label for="telegram-chat-id">Chat ID par défaut (facultatif)</label>
+                    <input id="telegram-chat-id" name="chat_id" inputmode="numeric" value="{{ telegram_settings.chat_id }}" placeholder="Repli pour les VA sans dossier ou sans chat de groupe">
+                  </div>
+                </div>
+                <p class="small muted">Le token n’est jamais réaffiché et est chiffré avec <code>SESSION_ENCRYPTION_KEY</code>. Le chat par défaut sert aux VA sans dossier et de repli aux dossiers sans chat configuré. Envoie d’abord <code>/start</code> au bot avant de rechercher tes chats.</p>
+                <div class="telegram-settings-actions">
+                  <button class="button button-primary" type="submit">Enregistrer la configuration</button>
+                  <button class="button" type="submit" formaction="{{ url_for('find_telegram_chat_ids') }}" formnovalidate>Rechercher mes chats</button>
+                </div>
+              </form>
+              <div class="telegram-settings-actions">
+                {% if telegram_settings.chat_id %}
+                  <form method="post" action="{{ url_for('test_telegram_configuration') }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button class="button" type="submit">Tester le chat par défaut</button>
+                  </form>
+                {% endif %}
+                {% if telegram_settings.source == "interface" %}
+                  <form method="post" action="{{ url_for('remove_telegram_configuration') }}" onsubmit="return confirm('Supprimer la configuration Telegram enregistrée ?');">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button class="button button-danger" type="submit">Supprimer la configuration</button>
+                  </form>
+                {% endif %}
+              </div>
+            </section>
+
+            <section class="panel settings-panel" aria-labelledby="gemini-settings-title">
+              <div class="section-heading">
+                <div><p class="eyebrow">COACHING QUOTIDIEN</p><h2 id="gemini-settings-title">Coaching Gemini</h2></div>
+              </div>
+              {% if gemini_settings.configured %}
+                <p class="message success"><strong>Gemini configurée.</strong>
+                  · Source : {{ "paramètres du site" if gemini_settings.source == "interface" else "platform/.env" }}.
+                </p>
+              {% else %}
+                <p class="message">Gemini n’est pas configurée. Les tâches quotidiennes du tableau de bord utiliseront les conseils de secours.</p>
+              {% endif %}
+              <form class="telegram-settings-form" method="post" action="{{ url_for('configure_gemini') }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <div class="telegram-settings-field">
+                  <label for="gemini-api-key">Clé API Gemini</label>
+                  <input id="gemini-api-key" name="api_key" type="password" autocomplete="new-password" placeholder="Laisser vide pour conserver la clé actuelle">
+                </div>
+                <p class="small muted">La clé est chiffrée avec <code>SESSION_ENCRYPTION_KEY</code> et n’est jamais réaffichée. Pour préparer les tâches quotidiennes, seules des statistiques agrégées du compte et des niches sont envoyées à Google; aucun pseudo ni identifiant de compte n’est transmis.</p>
+                <div class="telegram-settings-actions">
+                  <button class="button button-primary" type="submit">Enregistrer la clé Gemini</button>
+                </div>
+              </form>
+              {% if gemini_settings.source == "interface" %}
+                <div class="telegram-settings-actions">
+                  <form method="post" action="{{ url_for('remove_gemini_configuration') }}" onsubmit="return confirm('Supprimer la clé Gemini enregistrée ?');">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button class="button button-danger" type="submit">Supprimer la clé Gemini</button>
+                  </form>
+                </div>
+              {% endif %}
+            </section>
+
+            <section class="panel management-panel">
+              <div class="section-heading">
+                <div><p class="eyebrow">ÉQUIPE</p><h2>Gestion des comptes VA</h2></div>
+              </div>
+              {% if va_accounts %}
+                <div class="management-list" role="region" aria-label="Comptes VA à gérer" tabindex="0">
+                  {% for account in va_accounts %}
+                    <article class="manage-row">
+                      <div class="manage-description">
+                        <strong>{{ account.va_name }}</strong>
+                        <span class="small muted">@{{ account.expected_username }}</span>
+                      </div>
+                      <form class="manage-edit-form" method="post" action="{{ url_for('edit_va', va_id=account.id) }}">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <div class="management-fields">
+                          <label class="sr-only" for="edit-va-name-{{ account.id }}">Nom de la VA</label>
+                          <input id="edit-va-name-{{ account.id }}" name="va_name" value="{{ account.va_name }}" required>
+                          <label class="sr-only" for="edit-va-username-{{ account.id }}">Pseudo Instagram</label>
+                          <input id="edit-va-username-{{ account.id }}" name="username" value="{{ account.expected_username }}" required>
+                        </div>
+                        <button class="button button-small" type="submit">Enregistrer</button>
+                      </form>
+                      <form class="manage-delete-form" method="post" action="{{ url_for('delete_va', va_id=account.id) }}" onsubmit="return confirm('Supprimer ce compte VA et ses données locales ? Le compte Instagram ne sera pas supprimé.');">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <button class="button button-small button-danger" type="submit">Supprimer</button>
+                      </form>
+                    </article>
+                  {% endfor %}
+                </div>
+              {% else %}
+                <p class="empty">Aucun compte VA à gérer.</p>
+              {% endif %}
+            </section>
+
+            <section class="panel management-panel" id="model-groups" aria-labelledby="model-groups-title">
+              <div class="section-heading">
+                <div><p class="eyebrow">ORGANISATION DE L’ÉQUIPE</p><h2 id="model-groups-title">Modèles et groupes de VA</h2></div>
+              </div>
+              <p class="small muted">Chaque compte modèle constitue un dossier de VA. Configure un chat Telegram commun au dossier, puis le username à mentionner et le thread facultatif de chaque VA. Les threads nécessitent un groupe Telegram avec les sujets activés.</p>
+              <form class="inline-form" method="post" action="{{ url_for('add_model') }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <label class="sr-only" for="model-name">Nom du modèle</label>
+                <input id="model-name" name="model_name" placeholder="Nom du modèle" required>
+                <label class="sr-only" for="model-username">Pseudo Instagram du modèle</label>
+                <input id="model-username" name="username" placeholder="@compte_modele" required>
+                <button class="button" type="submit">Créer un groupe</button>
+              </form>
+              {% if models %}
+                <div class="model-group-list" role="list" aria-label="Groupes par modèle">
+                  {% for model in models %}
+                    <article class="model-group-card" role="listitem">
+                      <div class="model-group-heading">
+                        <div class="manage-description">
+                          <strong>{{ model.name }}</strong>
+                          <a class="small" href="https://www.instagram.com/{{ model.username }}/" target="_blank" rel="noopener noreferrer">@{{ model.username }}</a>
+                        </div>
+                        <form class="manage-delete-form" method="post" action="{{ url_for('delete_model', model_id=model.id) }}" onsubmit="return confirm('Supprimer ce groupe et ses associations VA ? Les comptes VA ne seront pas supprimés.');">
+                          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                          <button class="button button-small button-danger" type="submit">Supprimer le groupe</button>
+                        </form>
+                      </div>
+                      <div class="model-group-telegram">
+                        <form class="model-chat-form" method="post" action="{{ url_for('update_model_telegram', model_id=model.id) }}">
+                          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                          <label for="model-chat-id-{{ model.id }}">Chat ID commun au groupe</label>
+                          <input id="model-chat-id-{{ model.id }}" name="telegram_chat_id" value="{{ model.telegram_chat_id }}" inputmode="numeric" placeholder="Ex. -100123456789">
+                          <button class="button button-small" type="submit">Enregistrer le chat</button>
+                        </form>
+                        <form method="post" action="{{ url_for('test_model_telegram', model_id=model.id) }}">
+                          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                          <button class="button button-small" type="submit" {% if not model.telegram_chat_id %}disabled{% endif %}>Tester ce chat</button>
+                        </form>
+                      </div>
+                      <form class="model-group-edit-form" method="post" action="{{ url_for('edit_model', model_id=model.id) }}">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <div class="management-fields">
+                          <label class="sr-only" for="edit-model-name-{{ model.id }}">Nom du modèle</label>
+                          <input id="edit-model-name-{{ model.id }}" name="model_name" value="{{ model.name }}" required>
+                          <label class="sr-only" for="edit-model-username-{{ model.id }}">Pseudo Instagram du modèle</label>
+                          <input id="edit-model-username-{{ model.id }}" name="username" value="{{ model.username }}" required>
+                        </div>
+                        <button class="button button-small" type="submit">Modifier le modèle</button>
+                      </form>
+                      <form class="model-members-form" method="post" action="{{ url_for('update_model_vas', model_id=model.id) }}">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <strong>VA associées</strong>
+                        {% if va_accounts %}
+                          <div class="model-va-members" role="group" aria-label="Sélectionner les VA du groupe {{ model.name }}">
+                            {% for account in va_accounts %}
+                              {% set member_settings = model_va_settings[model.id].get(account.id, {}) %}
+                              <div class="model-va-member">
+                                <label class="model-va-identity" for="model-{{ model.id }}-va-{{ account.id }}">
+                                  <input id="model-{{ model.id }}-va-{{ account.id }}" type="checkbox" name="va_ids" value="{{ account.id }}" {% if account.id in model_va_ids[model.id] %}checked{% endif %}>
+                                  <span>{{ account.va_name }} <small class="muted">@{{ account.expected_username }}</small></span>
+                                </label>
+                                <div class="model-va-telegram-field">
+                                  <label for="model-{{ model.id }}-telegram-username-{{ account.id }}">Username Telegram</label>
+                                  <input id="model-{{ model.id }}-telegram-username-{{ account.id }}" name="telegram_username_{{ account.id }}" value="{{ member_settings.get('telegram_username', '') }}" placeholder="@username">
+                                </div>
+                                <div class="model-va-telegram-field">
+                                  <label for="model-{{ model.id }}-thread-{{ account.id }}">Thread ID</label>
+                                  <input id="model-{{ model.id }}-thread-{{ account.id }}" name="telegram_thread_id_{{ account.id }}" value="{{ member_settings.get('telegram_thread_id') or '' }}" inputmode="numeric" placeholder="Optionnel">
+                                </div>
+                              </div>
+                            {% endfor %}
+                          </div>
+                          <p class="small muted">Le username est mentionné dans le rapport. Le thread ID est facultatif; laisse-le vide pour envoyer au fil général du groupe.</p>
+                          <button class="button button-small" type="submit">Enregistrer les VA et leurs threads</button>
+                        {% else %}
+                          <p class="small muted">Ajoute d’abord des comptes VA dans la section précédente.</p>
+                        {% endif %}
+                      </form>
+                    </article>
+                  {% endfor %}
+                </div>
+              {% else %}
+                <p class="empty">Aucun groupe modèle. Crée un groupe, puis sélectionne les VA qui y travaillent.</p>
+              {% endif %}
+            </section>
+
+            <section class="panel management-panel">
+              <div class="section-heading">
+                <div><p class="eyebrow">ORGANISATION</p><h2>Gestion des niches</h2></div>
+              </div>
+              {% if niches %}
+                <div class="management-list" role="region" aria-label="Niches à gérer" tabindex="0">
+                  {% for niche in niches %}
+                    <article class="manage-row">
+                      <div class="manage-description">
+                        <strong>{{ niche.name }}</strong>
+                        <span class="small muted">{{ niche_profile_counts[niche.id] }} profil(s) rattaché(s)</span>
+                      </div>
+                      <form class="manage-edit-form" method="post" action="{{ url_for('edit_niche', niche_id=niche.id) }}">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <div class="management-fields">
+                          <label class="sr-only" for="edit-niche-name-{{ niche.id }}">Nom de la niche</label>
+                          <input id="edit-niche-name-{{ niche.id }}" name="name" value="{{ niche.name }}" required>
+                        </div>
+                        <button class="button button-small" type="submit">Enregistrer</button>
+                      </form>
+                      <form class="manage-delete-form" method="post" action="{{ url_for('delete_niche', niche_id=niche.id) }}" onsubmit="return confirm('Supprimer cette niche et tous ses profils, historiques, publications et statuts de suivi locaux ? Cette action est irréversible.');">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <button class="button button-small button-danger" type="submit">Supprimer</button>
+                      </form>
+                    </article>
+                  {% endfor %}
+                </div>
+              {% else %}
+                <p class="empty">Aucune niche à gérer.</p>
+              {% endif %}
+            </section>
+
+            <section class="panel management-panel">
+              <div class="section-heading">
+                <div><p class="eyebrow">VEILLE</p><h2>Gestion des profils surveillés</h2></div>
+              </div>
+              {% if profiles %}
+                <div class="management-list" role="region" aria-label="Profils à gérer" tabindex="0">
+                  {% for profile in profiles %}
+                    <article class="manage-row">
+                      <div class="manage-description">
+                        <strong>@{{ profile.username }}</strong>
+                        <span class="small muted">{{ profile.niche_name }}</span>
+                      </div>
+                      <form class="manage-edit-form" method="post" action="{{ url_for('edit_profile', profile_id=profile.id) }}">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <div class="management-fields profile-management-fields">
+                          <label class="sr-only" for="edit-profile-username-{{ profile.id }}">Pseudo du profil</label>
+                          <input id="edit-profile-username-{{ profile.id }}" name="username" value="{{ profile.username }}" required>
+                          <label class="sr-only" for="edit-profile-niche-{{ profile.id }}">Niche du profil</label>
+                          <select id="edit-profile-niche-{{ profile.id }}" name="niche_id" required>
+                            {% for niche in niches %}
+                              <option value="{{ niche.id }}" {% if niche.id == profile.niche_id %}selected{% endif %}>{{ niche.name }}</option>
+                            {% endfor %}
+                          </select>
+                        </div>
+                        <button class="button button-small" type="submit">Enregistrer</button>
+                      </form>
+                      <form class="manage-delete-form" method="post" action="{{ url_for('delete_profile', profile_id=profile.id) }}" onsubmit="return confirm('Supprimer ce profil, ses statistiques, publications et statuts de suivi locaux ? Cette action est irréversible.');">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <button class="button button-small button-danger" type="submit">Supprimer</button>
+                      </form>
+                    </article>
+                  {% endfor %}
+                </div>
+              {% else %}
+                <p class="empty">Aucun profil à gérer.</p>
+              {% endif %}
+            </section>
+          </div>
+
+        {% elif view == 'accounts' %}
+          <section class="panel va-observation-panel" aria-labelledby="va-observation-title">
+            <div class="section-heading">
+              <div><p class="eyebrow">VEILLE DES COMPTES VA</p><h2 id="va-observation-title">Derniers Reels et carrousels</h2></div>
+              <p class="small muted">Reels des {{ va_reel_recent_days }} derniers jours. Le signal rouge s’applique sous {{ low_reel_view_threshold }} vues après au moins {{ low_reel_view_age_hours }} h; ce n’est pas un diagnostic de shadowban.</p>
+            </div>
+            {% if va_reel_accounts %}
+              <div class="va-observation-grid">
+                {% for observation in va_reel_accounts %}
+                  {% set account = observation.account %}
+                  {% set reels = observation.reels %}
+                    <article class="va-reel-card{{ ' has-low-reach' if observation.has_low_reach else '' }}">
+                      <div class="va-reel-card-heading">
+                        <div>
+                          <h3>{{ account.va_name }}</h3>
+                          <span class="small muted">@{{ account.expected_username }}</span>
+                        </div>
+                        <div class="va-reel-card-actions">
+                          {% if observation.has_low_reach %}
+                            <span class="low-reach-account"><span class="alert-dot"></span>Signal à vérifier</span>
+                          {% endif %}
+                          <a class="button button-small" href="https://www.instagram.com/{{ account.expected_username }}/" target="_blank" rel="noopener noreferrer">Voir le compte</a>
+                        </div>
+                      </div>
+                      <div class="va-reel-list">
+                        {% if not reels %}<p class="small muted">Aucun Reel récent dans les {{ va_reel_recent_days }} derniers jours.</p>{% endif %}
+                        {% for reel in reels %}
+                          <div class="va-reel-item">
+                            <div class="va-reel-details">
+                              <strong>Publié le {{ reel.published_label }}</strong>
+                              <span class="small muted">
+                                {{ reel.view_count if reel.view_count is not none else "Vues indisponibles" }}{% if reel.view_count is not none %} vues{% endif %}
+                                · mesuré après {{ reel.age_label }}
+                              </span>
+                              <span class="small muted">{{ reel.status }}</span>
+                            </div>
+                            <a class="button button-small" href="{{ reel.permalink }}" target="_blank" rel="noopener noreferrer">Voir le Reel</a>
+                          </div>
+                          {% if reel.reach_alert %}
+                            <div class="reach-alert" role="note">
+                              <strong><span class="alert-dot"></span>Faible portée après {{ low_reel_view_age_hours }} h — vérification recommandée</strong>
+                              <span class="small">Vérifie que la publication est publique et consulte le Statut du compte. Les vues seules ne prouvent pas un shadowban.</span>
+                            </div>
+                          {% endif %}
+                        {% endfor %}
+                        {% if observation.carousel %}
+                          <div class="va-reel-item">
+                            <div class="va-reel-details">
+                              <strong>Dernier carrousel · publié le {{ observation.carousel.published_label }}</strong>
+                              <span class="small muted">
+                                {% if observation.carousel.view_count is not none %}
+                                  {{ observation.carousel.view_count }} vues publiques
+                                {% else %}
+                                  Compteur de vues public indisponible
+                                {% endif %}
+                                · mesuré après {{ observation.carousel.age_label }}
+                              </span>
+                            </div>
+                            {% if observation.carousel.permalink %}
+                              <a class="button button-small" href="{{ observation.carousel.permalink }}" target="_blank" rel="noopener noreferrer">Voir le carrousel</a>
+                            {% endif %}
+                          </div>
+                        {% endif %}
+                      </div>
+                    </article>
+                {% endfor %}
+              </div>
+            {% else %}
+              <p class="empty">Aucun Reel VA trouvé sur cette période. Synchronise les comptes pour actualiser les publications.</p>
+            {% endif %}
+          </section>
+
+          <section class="panel" id="va-accounts">
+            <div class="section-heading">
+              <div><p class="eyebrow">ÉQUIPE</p><h2>Comptes des VA</h2></div>
+            </div>
+            {% if not session_configured %}
+              <p class="notice"><strong>Session Instagram à configurer.</strong> Depuis un terminal, exécute <code>.\platform\.venv\Scripts\python.exe .\platform\app.py login</code>, puis renseigne <code>SESSION_ENCRYPTION_KEY</code> dans <code>platform\.env</code>.</p>
+            {% else %}
+              <p class="notice"><strong>Session de veille prête.</strong> Les profils ajoutés seront synchronisés avec instagrapi; la disponibilité des données n’est pas garantie.</p>
+            {% endif %}
+            <form class="inline-form" method="post" action="{{ url_for('add_va') }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <label class="sr-only" for="va_name">Nom de la VA</label>
+              <input id="va_name" name="va_name" placeholder="Nom de la VA" required>
+              <label class="sr-only" for="va_username">Pseudo Instagram</label>
+              <input id="va_username" name="username" placeholder="@pseudo Instagram" required>
+              <button class="button" type="submit">Ajouter</button>
+            </form>
+            <div class="list" role="region" aria-label="Liste des comptes VA" tabindex="0">
+              {% for account in va_accounts %}
+                <div class="account-row">
+                  <div>
+                    <strong>{{ account.va_name }}</strong>
+                    <span class="muted">@{{ account.expected_username }}</span>
+                    <p class="small muted">
+                      {% if account.followers_count is not none %}
+                        {{ account.followers_count }} abonnés
+                        {% if account.previous_followers_count is not none %}
+                          <span class="small {{ 'positive' if account.followers_count >= account.previous_followers_count else 'negative' }}">
+                            ({{ "+" if account.followers_count > account.previous_followers_count else "" }}{{ account.followers_count - account.previous_followers_count }} / jour)
+                          </span>
+                        {% endif %}
+                        · {{ account.media_count if account.media_count is not none else "—" }} publications
+                        {% if account.last_synced %} · sync {{ account.last_synced[:16].replace("T", " ") }} UTC{% endif %}
+                      {% elif session_configured %}
+                        En attente de synchronisation
+                      {% else %}
+                        Session de veille non configurée
+                      {% endif %}
+                    </p>
+                  </div>
+                  <a class="button button-small va-account-link" href="https://www.instagram.com/{{ account.expected_username }}/" target="_blank" rel="noopener noreferrer" aria-label="Ouvrir le compte Instagram de {{ account.va_name }}">Voir le compte</a>
+                </div>
+              {% else %}
+                <p class="empty">Ajoute le premier compte VA pour commencer.</p>
+              {% endfor %}
+            </div>
+          </section>
+
+        {% elif view == 'niches' %}
+          <section class="panel" id="niches">
+            <div class="section-heading">
+              <div><p class="eyebrow">ORGANISATION</p><h2>Niches surveillées</h2></div>
+            </div>
+            <form class="inline-form" method="post" action="{{ url_for('add_niche') }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <label class="sr-only" for="niche_name">Nom de la niche</label>
+              <input id="niche_name" name="name" placeholder="Ex. Mode française" required>
+              <button class="button" type="submit">Créer</button>
+            </form>
+            <div class="niche-list" role="list" aria-label="Niches enregistrées">
+              {% for niche in niches %}
+                <div class="niche-row" role="listitem">
+                  <strong>{{ niche.name }}</strong>
+                  <form class="niche-hashtag-form" method="post" action="{{ url_for('update_niche_hashtags', niche_id=niche.id) }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <label class="sr-only" for="hashtags-{{ niche.id }}">Hashtags de découverte pour {{ niche.name }}</label>
+                    <input id="hashtags-{{ niche.id }}" name="hashtags" value="{{ hashtags_by_niche.get(niche.id, [])|join(', ') }}" placeholder="modefrancaise, createurfr" maxlength="100">
+                    <button class="button button-small" type="submit">Enregistrer les hashtags</button>
+                  </form>
+                  <p class="small muted">Jusqu’à 3 hashtags publics, séparés par des virgules. Les Reels trouvés alimentent les recommandations lors des synchronisations.</p>
+                  <form class="niche-discovery-form" method="post" action="{{ url_for('discover_feed_for_niche', niche_id=niche.id) }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button class="button button-small" type="submit" {% if not session_configured %}disabled{% endif %}>Analyser le flux Explorer</button>
+                    <span class="small muted">Scan ponctuel de 10 Reels au plus du compte de veille; le flux peut contenir des sujets hors niche, vérifie les candidats. Pas de défilement simulé ni d’engagement automatique.</span>
+                  </form>
+                </div>
+              {% else %}
+                <p class="empty">Aucune niche enregistrée.</p>
+              {% endfor %}
+            </div>
+            <h2 class="subheading">Ajouter un profil à une niche</h2>
+            <form class="inline-form" method="post" action="{{ url_for('add_profile') }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <label class="sr-only" for="profile_username">Pseudo à surveiller</label>
+              <input id="profile_username" name="username" placeholder="@profil public" required>
+              <label class="sr-only" for="profile_niche">Niche</label>
+              <select id="profile_niche" name="niche_id" required>
+                <option value="">Choisir une niche</option>
+                {% for niche in niches %}
+                  <option value="{{ niche.id }}">{{ niche.name }}</option>
+                {% endfor %}
+              </select>
+              <button class="button" type="submit" {% if not niches %}disabled{% endif %}>Ajouter le profil</button>
+            </form>
+            {% if not niches %}<p class="small muted">Crée une niche avant d’y ajouter des profils.</p>{% endif %}
+          </section>
+
+        {% elif view == 'recommendations' %}
+          <section class="panel" id="recommendations">
+            <div class="section-heading">
+              <div><p class="eyebrow">PROFILS PUBLICS SURVEILLÉS</p><h2>Profils observés et recommandations</h2></div>
+              <p class="small muted">Les suggestions sont propres à chaque VA. Aucun like ou abonnement n’est automatisé.</p>
+            </div>
+            <section class="daily-coaching" aria-labelledby="daily-coaching-heading">
+              <div class="section-heading">
+                <div><p class="eyebrow">PLAN D’ACTION</p><h3 id="daily-coaching-heading">Tâches du jour</h3></div>
+                <p class="small muted">Cinq actions simples par VA · coche-les quand elles sont terminées.</p>
+              </div>
+              {% if daily_coaching_groups %}
+                <div class="daily-coaching-grid">
+                  {% for group in daily_coaching_groups %}
+                    <article class="daily-coaching-card">
+                      <div class="group-heading">
+                        <div><h4>{{ group.va_name }} · @{{ group.username }}</h4><span class="small muted">{{ group.task_date }} · {{ "Conseil Gemini" if group.source == "gemini" else "Règles locales (sans Gemini)" }}</span></div>
+                      </div>
+                      <ol class="daily-task-list">
+                        {% for task in group.tasks %}
+                          <li class="daily-task{{ ' is-complete' if task.completed else '' }}">
+                            <div>
+                              <strong>{{ task.title }}</strong>
+                              <p class="small">{{ task.instruction }}</p>
+                            </div>
+                            <form method="post" action="{{ url_for('toggle_daily_task', task_id=task.id) }}">
+                              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                              <button class="button button-small" type="submit">{{ "À refaire" if task.completed else "Fait" }}</button>
+                            </form>
+                          </li>
+                        {% endfor %}
+                      </ol>
+                    </article>
+                  {% endfor %}
+                </div>
+              {% else %}
+                <p class="small muted">Aucun plan pour aujourd’hui. Lance une synchronisation avec rapport : l’IA préparera des tâches adaptées aux données de chaque VA.</p>
+              {% endif %}
+            </section>
+            <section class="posting-insights" aria-labelledby="posting-insights-heading">
+              <div class="section-heading">
+                <div><p class="eyebrow">ANALYSE DES PUBLICATIONS</p><h3 id="posting-insights-heading">Créneaux observés en heure française</h3></div>
+              </div>
+              <p class="small muted">Analyse des 30 derniers jours, en heure de Paris. Les créneaux privilégient les vues observées entre 24 et 72 h après publication; vues brutes et ratio vues/abonnés sont affichés séparément. Les carrousels sans vues publiques restent analysés par likes/commentaires. Trois mesures comparables par créneau sont nécessaires pour confirmer une tendance.</p>
+              {% if posting_time_insights %}
+                <div class="posting-insight-grid">
+                  {% for insight in posting_time_insights %}
+                    <article class="posting-insight-card">
+                      {% set carousel_insight = carousel_engagement_by_niche.get(insight.niche_name) %}
+                      <div class="posting-insight-heading">
+                        <h4>{{ insight.niche_name }}</h4>
+                        <span class="small muted">{{ insight.post_count }} publication(s) · {{ insight.age_comparable_post_count }} mesure(s) à âge comparable</span>
+                      </div>
+                      {% if insight.slots %}
+                        <ol class="posting-slot-list">
+                          {% for slot in insight.slots %}
+                            <li class="posting-slot">
+                              <strong>{{ slot.weekday_name }} · {{ slot.time_window }}</strong>
+                              <span>{{ slot.average_views }} vues moyennes{% if slot.median_views_per_follower_label %} · ratio médian vues/abonnés {{ slot.median_views_per_follower_label }}{% endif %} · {{ slot.sample_count }} publication(s)</span>
+                              <small>{{ "Tendance observée à environ 48 h" if slot.reliable else "Piste provisoire — mesures comparables en constitution" }}</small>
+                            </li>
+                          {% endfor %}
+                        </ol>
+                      {% else %}
+                        <p class="small muted">Pas encore assez de publications avec vues dans la période. Synchronise quotidiennement pour constituer les mesures comparables.</p>
+                      {% endif %}
+                      {% if insight.coaching_hint %}
+                        <p class="small"><strong>À tester :</strong> {{ insight.coaching_hint }}</p>
+                      {% endif %}
+                      {% if carousel_insight and carousel_insight.slots %}
+                        <p class="small"><strong>Carrousels — engagement (likes/commentaires, pas des vues)</strong></p>
+                        <ol class="posting-slot-list">
+                          {% for slot in carousel_insight.slots %}
+                            <li class="posting-slot">
+                              <strong>{{ slot.weekday_name }} · {{ slot.time_window }}</strong>
+                              <span>{{ slot.average_likes }} likes moyens · {{ slot.average_comments }} commentaires moyens · {{ slot.sample_count }} carrousels</span>
+                              <small>{{ "Tendance observée" if slot.reliable else "Piste à confirmer — échantillon faible" }}</small>
+                            </li>
+                          {% endfor %}
+                        </ol>
+                      {% endif %}
+                    </article>
+                  {% endfor %}
+                </div>
+              {% else %}
+                <p class="small muted">Ajoute une niche et des profils, puis synchronise-les pour commencer l’analyse.</p>
+              {% endif %}
+            </section>
+            <section class="discovery-recommendations" aria-labelledby="discovery-heading">
+              <div class="section-heading">
+                <div><p class="eyebrow">DÉCOUVERTE PAR HASHTAGS</p><h3 id="discovery-heading">Comptes émergents à examiner</h3></div>
+              </div>
+              <p class="small muted">Une synchronisation quotidienne analyse jusqu’à 12 Reels par hashtag et 8 auteurs par niche. Un profil est proposé s’il a publié dans les {{ discovery_active_days }} derniers jours et montre au moins +{{ discovery_min_follower_growth_percent }} % d’abonnés sur {{ discovery_growth_window_days }} jours ou un Reel récent vu au moins {{ discovery_min_reel_view_ratio }}× par rapport à ses abonnés. Les deux signaux réunis indiquent un potentiel plus fort. La croissance demande plusieurs synchronisations espacées d’au moins {{ discovery_growth_window_days }} jours.</p>
+              <div class="discovery-groups">
+                {% for group in discovery_recommendations %}
+                  <section class="discovery-group">
+                    <div class="group-heading">
+                      <div><p class="eyebrow">NICHE</p><h4>{{ group.niche_name }}</h4></div>
+                      <span class="small muted">{{ group.candidates|length }} profil(s) recommandé(s)</span>
+                    </div>
+                    {% if group.candidates %}
+                      <div class="discovery-card-grid">
+                        {% for candidate in group.candidates %}
+                          <article class="discovery-card">
+                            <div class="profile-heading">
+                              <h4>@{{ candidate.username }}</h4>
+                              <a class="button button-small" href="https://www.instagram.com/{{ candidate.username }}/" target="_blank" rel="noopener noreferrer">Voir le compte</a>
+                            </div>
+                            <p class="discovery-signal">{{ "Signaux croisés — à prioriser" if candidate.strong_signal else "Signal intéressant — à examiner" }}</p>
+                            <dl class="profile-metrics">
+                              <div class="profile-metric"><dt>Abonnés</dt><dd>{{ candidate.followers_label }}</dd></div>
+                              <div class="profile-metric">
+                                <dt>Croissance</dt>
+                                <dd>{{ candidate.growth_label or "Historique de 7 jours en cours" }}</dd>
+                              </div>
+                              <div class="profile-metric"><dt>Meilleur Reel récent</dt><dd>{{ candidate.views_label or "Vues indisponibles" }}</dd></div>
+                              <div class="profile-metric"><dt>Portée / abonnés</dt><dd>{{ candidate.view_ratio_label or "Indisponible" }}</dd></div>
+                            </dl>
+                            <p class="small muted">Dernier Reel : {{ candidate.reel_published_at }}{% if candidate.best_reel_published_at %} · meilleure portée le {{ candidate.best_reel_published_at }}{% endif %}.</p>
+                            <div class="discovery-actions">
+                              {% if candidate.reel_permalink %}
+                                <a class="button button-small" href="{{ candidate.reel_permalink }}" target="_blank" rel="noopener noreferrer">Voir le Reel</a>
+                              {% endif %}
+                              <form method="post" action="{{ url_for('add_profile') }}">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                <input type="hidden" name="username" value="{{ candidate.username }}">
+                                <input type="hidden" name="niche_id" value="{{ group.niche_id }}">
+                                <button class="button button-small button-primary" type="submit">Ajouter à la veille</button>
+                              </form>
+                            </div>
+                          </article>
+                        {% endfor %}
+                      </div>
+                    {% else %}
+                      <p class="small muted">Aucun profil ne franchit encore ces seuils. Vérifie les hashtags et laisse plusieurs synchronisations établir les tendances.</p>
+                    {% endif %}
+                  </section>
+                {% else %}
+                  <p class="small muted">Ajoute une niche et configure ses hashtags dans l’onglet « Niches » pour lancer la découverte à la prochaine synchronisation.</p>
+                {% endfor %}
+              </div>
+            </section>
+            {% if profiles and va_accounts %}
+              <div class="niche-groups">
+                {% for niche_name, niche_profiles in profiles|groupby('niche_name') %}
+                  <section class="niche-group" aria-labelledby="niche-heading-{{ loop.index }}">
+                    <div class="group-heading">
+                      <div><p class="eyebrow">NICHE</p><h3 id="niche-heading-{{ loop.index }}">{{ niche_name }}</h3></div>
+                      <span class="small muted">{{ niche_profiles|length }} profil(s)</span>
+                    </div>
+                    <div class="profile-grid">
+                      {% for profile in niche_profiles %}
+                        <article class="profile-card">
+                          <div class="profile-heading">
+                            <h4>@{{ profile.username }}</h4>
+                            <a class="button button-small profile-account-link" href="https://www.instagram.com/{{ profile.username }}/" target="_blank" rel="noopener noreferrer">Voir le compte</a>
+                          </div>
+
+                          <dl class="profile-metrics">
+                            <div class="profile-metric">
+                              <dt>Abonnés</dt>
+                              <dd>
+                                {{ profile.followers_count if profile.followers_count is not none else "—" }}
+                                {% if profile.previous_followers_count is not none and profile.followers_count is not none %}
+                                  <span class="small {{ 'positive' if profile.followers_count >= profile.previous_followers_count else 'negative' }}">
+                                    ({{ "+" if profile.followers_count > profile.previous_followers_count else "" }}{{ profile.followers_count - profile.previous_followers_count }})
+                                  </span>
+                                {% endif %}
+                              </dd>
+                            </div>
+                            <div class="profile-metric">
+                              <dt>Publications</dt>
+                              <dd>{{ profile.media_count if profile.media_count is not none else "—" }}</dd>
+                            </div>
+                          </dl>
+
+                          <section class="profile-posts" aria-label="Posts récents de {{ profile.username }}">
+                            <h5>Posts récents</h5>
+                            <div class="post-actions">
+                              {% for post in posts_by_profile.get(profile.id, [])[:3] %}
+                                <a class="button button-small post-link" href="{{ post.permalink }}" target="_blank" rel="noopener noreferrer">
+                                  <span class="post-link-label">
+                                    {{ post.media_type or "Publication" }} · {{ post.published_at[:10] if post.published_at else "date inconnue" }}
+                                    {% if post.view_count is not none %} · {{ post.view_count }} vues
+                                    {% elif post.like_count is not none %} · {{ post.like_count }} j’aime{% endif %}
+                                  </span>
+                                  <span class="post-link-action">Voir le post</span>
+                                </a>
+                              {% else %}
+                                <p class="small muted">Posts disponibles après synchronisation.</p>
+                              {% endfor %}
+                            </div>
+                          </section>
+
+                          <section class="profile-follow" aria-label="Statut de suivi par VA">
+                            <h5>Suivi par VA</h5>
+                            <div class="va-status-list" role="region" aria-label="Statuts de suivi pour {{ profile.username }}" tabindex="0">
+                              {% for account in va_accounts %}
+                                {% set state = follow_states.get((account.id, profile.id)) %}
+                                <div class="va-status-row">
+                                  <strong class="va-status-name">{{ account.va_name }}</strong>
+                                  <form class="follow-form" method="post" action="{{ url_for('update_follow_state', va_id=account.id, profile_id=profile.id) }}">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                    <select name="state" aria-label="Statut de suivi de {{ profile.username }} pour {{ account.va_name }}">
+                                      <option value="unknown" {% if not state %}selected{% endif %}>À vérifier</option>
+                                      <option value="following" {% if state == "following" %}selected{% endif %}>Déjà suivi</option>
+                                      <option value="not_following" {% if state == "not_following" %}selected{% endif %}>À examiner</option>
+                                    </select>
+                                    <button class="button button-small" type="submit">Enregistrer</button>
+                                  </form>
+                                </div>
+                              {% endfor %}
+                            </div>
+                          </section>
+                        </article>
+                      {% endfor %}
+                    </div>
+                  </section>
+                {% endfor %}
+              </div>
+            {% else %}
+              <p class="empty">Ajoute une niche, des profils publics professionnels et un compte VA pour commencer la veille.</p>
+            {% endif %}
+          </section>
+        {% endif %}
+
+        {% if view != 'overview' %}
+          <p class="footnote">Prototype local : les données et connexions sont stockées sur cette machine. N’expose pas ce serveur sur Internet sans ajouter une authentification adaptée et HTTPS.</p>
+        {% endif %}
+      </main>
+    </div>
+  </div>
+  <script>
+    const syncForm = document.getElementById("sync-form");
+    if (syncForm) {
+      const syncButton = syncForm.querySelector('button[type="submit"]');
+      const syncLabel = syncForm.querySelector(".sync-button-label");
+      const syncStatus = document.getElementById("sync-status");
+      syncForm.addEventListener("submit", (event) => {
+        if (syncButton.disabled) {
+          event.preventDefault();
+          return;
+        }
+        syncButton.disabled = true;
+        syncButton.classList.add("is-loading");
+        syncForm.setAttribute("aria-busy", "true");
+        syncLabel.textContent = "Synchronisation en cours…";
+        syncStatus.textContent = "Synchronisation en cours. Cela peut prendre quelques minutes.";
+      });
+    }
+  </script>
+</body>
+</html>

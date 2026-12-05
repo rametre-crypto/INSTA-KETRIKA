@@ -1,0 +1,18 @@
+# Ignore virtual environments created in this folder, but keep the app source.
+*
+!.gitignore
+!.env.example
+!README.md
+!requirements.txt
+!app.py
+!static/
+!static/**
+!templates/
+!templates/**
+!tests/
+!tests/**
+__pycache__/
+*.py[cod]
+.env
+.venv/
+instance/

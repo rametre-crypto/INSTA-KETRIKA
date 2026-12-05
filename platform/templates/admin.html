@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Administration — Vigie Niche</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <div class="admin-shell">
+    <header class="admin-header">
+      <a class="brand" href="{{ url_for('admin_dashboard') }}">
+        <span class="brand-mark">VN</span>
+        <span><strong>Vigie Niche</strong><small>ADMINISTRATION SaaS</small></span>
+      </a>
+      <div class="admin-user">
+        <span>{{ g.current_user.full_name }} · Administrateur</span>
+        <form method="post" action="{{ url_for('logout') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button class="button button-small" type="submit">Déconnexion</button>
+        </form>
+      </div>
+    </header>
+    <main class="admin-main">
+      <div class="admin-intro">
+        <div><p class="eyebrow">CONTRÔLE DE LA PLATEFORME</p><h1>Espaces managers</h1></div>
+        <p class="muted">Chaque manager dispose de ses propres comptes, niches, paramètres et historiques.</p>
+      </div>
+      {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+          <section class="messages" aria-live="polite">
+            {% for category, message in messages %}<p class="message {{ category }}">{{ message }}</p>{% endfor %}
+          </section>
+        {% endif %}
+      {% endwith %}
+      <div class="admin-grid">
+        <section class="panel">
+          <div class="section-heading"><div><p class="eyebrow">NOUVEL ACCÈS</p><h2>Inviter un manager</h2></div></div>
+          <form class="auth-form" method="post" action="{{ url_for('admin_invite_manager') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <label for="manager-name">Nom du manager</label>
+            <input id="manager-name" name="full_name" required maxlength="120">
+            <label for="manager-email">Adresse e-mail</label>
+            <input id="manager-email" name="email" type="email" required>
+            <label for="workspace-name">Nom de l’espace</label>
+            <input id="workspace-name" name="workspace_name" required maxlength="120" placeholder="Ex. Équipe Lyon">
+            <p class="small muted">Le lien d’invitation est envoyé par e-mail et expire après 48 heures. Configure SMTP dans les variables Railway.</p>
+            <button class="button button-primary" type="submit">Envoyer l’invitation</button>
+          </form>
+        </section>
+        <section class="panel">
+          <div class="section-heading"><div><p class="eyebrow">ACCÈS EN ATTENTE</p><h2>Invitations actives</h2></div></div>
+          {% if invitations %}
+            <ul class="admin-list">
+              {% for invitation in invitations %}
+                <li><div><strong>{{ invitation.full_name }}</strong><span>{{ invitation.email }} · {{ invitation.workspace_name }}</span></div><small>Expire {{ invitation.expires_at[:16] }}</small></li>
+              {% endfor %}
+            </ul>
+          {% else %}
+            <p class="empty">Aucune invitation en attente.</p>
+          {% endif %}
+        </section>
+      </div>
+      <section class="panel admin-section">
+        <div class="section-heading"><div><p class="eyebrow">ESPACES PRIVÉS</p><h2>Managers et accès</h2></div><span class="small muted">{{ managers|length }} espace(s)</span></div>
+        {% if managers %}
+          <div class="admin-table-wrap">
+            <table class="admin-table">
+              <thead><tr><th>Espace</th><th>Manager</th><th>Dernière connexion</th><th>État</th><th>Actions</th></tr></thead>
+              <tbody>
+                {% for manager in managers %}
+                  <tr>
+                    <td><strong>{{ manager.workspace_name }}</strong><small>{{ manager.owner_email }}</small></td>
+                    <td>{{ manager.full_name or "Espace historique" }}<small>{{ manager.email or "Données locales migrées" }}</small></td>
+                    <td>{{ manager.last_login_at or "Jamais" }}</td>
+                    <td><span class="state-pill{{ ' disabled' if not manager.enabled else '' }}">{{ "Actif" if manager.enabled else "Désactivé" }}</span></td>
+                    <td class="admin-actions">
+                      {% if manager.enabled %}
+                        <form method="post" action="{{ url_for('admin_open_workspace', workspace_id=manager.workspace_id) }}">
+                          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                          <button class="button button-small" type="submit">Ouvrir</button>
+                        </form>
+                      {% endif %}
+                      {% if manager.user_id %}
+                        <form method="post" action="{{ url_for('admin_toggle_manager', user_id=manager.user_id) }}">
+                          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                          <button class="button button-small{{ ' button-danger' if manager.active else '' }}" type="submit">{{ "Désactiver" if manager.active else "Réactiver" }}</button>
+                        </form>
+                      {% endif %}
+                    </td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        {% else %}
+          <p class="empty">Aucun espace n’est encore configuré.</p>
+        {% endif %}
+      </section>
+      <section class="panel admin-section">
+        <div class="section-heading"><div><p class="eyebrow">TRAÇABILITÉ</p><h2>Journal d’activité</h2></div></div>
+        {% if audit_events %}
+          <div class="admin-table-wrap">
+            <table class="admin-table">
+              <thead><tr><th>Utilisateur</th><th>Action</th><th>Espace</th><th>Date UTC</th><th>IP</th></tr></thead>
+              <tbody>
+                {% for event in audit_events %}
+                  <tr><td>{{ event.actor_email }}</td><td>{{ event.action }}</td><td>{{ event.workspace_id or "Plateforme" }}</td><td>{{ event.created_at }}</td><td>{{ event.ip_address }}</td></tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        {% else %}
+          <p class="empty">Les actions réalisées après la mise à jour apparaîtront ici.</p>
+        {% endif %}
+      </section>
+    </main>
+  </div>
+</body>
+</html>

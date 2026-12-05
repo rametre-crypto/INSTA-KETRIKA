@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Invitation — Vigie Niche</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body class="auth-page">
+  <main class="auth-card">
+    <a class="brand auth-brand" href="{{ url_for('login') }}">
+      <span class="brand-mark">VN</span>
+      <span><strong>Vigie Niche</strong><small>ESPACE MANAGER</small></span>
+    </a>
+    {% if invalid %}
+      <p class="eyebrow">INVITATION INVALIDE</p>
+      <h1>Ce lien n’est plus disponible</h1>
+      <p class="muted">Il a déjà été utilisé ou a expiré. Demande à l’administrateur de renvoyer une invitation.</p>
+      <a class="button button-primary" href="{{ url_for('login') }}">Retour à la connexion</a>
+    {% else %}
+      <p class="eyebrow">INVITATION MANAGER</p>
+      <h1>Bienvenue, {{ invitation.full_name }}</h1>
+      <p class="muted">Crée un mot de passe pour accéder à l’espace {{ invitation.email }}.</p>
+      {% with messages = get_flashed_messages(with_categories=true) %}
+        {% for category, message in messages %}<p class="message {{ category }}">{{ message }}</p>{% endfor %}
+      {% endwith %}
+      <form class="auth-form" method="post">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <label for="password">Mot de passe (12 caractères minimum)</label>
+        <input id="password" name="password" type="password" autocomplete="new-password" minlength="12" required>
+        <label for="password-confirm">Confirmer le mot de passe</label>
+        <input id="password-confirm" name="password_confirm" type="password" autocomplete="new-password" minlength="12" required>
+        <button class="button button-primary" type="submit">Activer mon espace</button>
+      </form>
+    {% endif %}
+  </main>
+</body>
+</html>
